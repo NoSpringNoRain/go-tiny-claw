@@ -1,3 +1,4 @@
+// cmd/claw/main.go
 package main
 
 import (
@@ -6,68 +7,66 @@ import (
 	"os"
 
 	"github.com/NoSpringNoRain/go-tiny-claw/internal/engine"
+	"github.com/NoSpringNoRain/go-tiny-claw/internal/provider"
 	"github.com/NoSpringNoRain/go-tiny-claw/internal/schema"
+	"github.com/joho/godotenv"
 )
 
-// Upgraded Mock Provider
-type mockProvider struct {
-	turn int
-}
-
-func (m *mockProvider) Generate(ctx context.Context, msgs []schema.Message, tools []schema.ToolDefinition) (*schema.Message, error) {
-	// If the tool list is empty, this is the engine's Phase 1: Thinking stage
-	if len(tools) == 0 {
-		return &schema.Message{
-			Role:    schema.RoleAssistant,
-			Content: "[Reasoning] The goal is to check the files. I can't just guess blindly; I need to call the bash tool to run ls first, see what's in the current directory, and then decide.",
-		}, nil
-	}
-
-	// If the tool list is not empty, this is Phase 2: Action stage
-	m.turn++
-	if m.turn == 1 {
-		// First Action round: follow the earlier Thinking and call the tool precisely
-		return &schema.Message{
-			Role:    schema.RoleAssistant,
-			Content: "I'm going to carry out the step I just planned.",
-			ToolCalls: []schema.ToolCall{
-				{ID: "call_123", Name: "bash", Arguments: []byte(`{"command": "ls -la"}`)},
-			},
-		}, nil
-	}
-
-	// Second Action round: summarize and exit
-	return &schema.Message{
-		Role:    schema.RoleAssistant,
-		Content: "Based on the tool's result, I can see main.go. Task completed successfully!",
-	}, nil
-}
-
+// Fake tool registry (used to test the Provider's tool-call extraction)
 type mockRegistry struct{}
 
 func (m *mockRegistry) GetAvailableTools() []schema.ToolDefinition {
-	// Return a fake tool definition list so Phase 2 can detect tools
-	return []schema.ToolDefinition{{Name: "bash"}}
+	return []schema.ToolDefinition{
+		{
+			Name:        "get_weather",
+			Description: "Get the current weather for the specified city.",
+			InputSchema: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"city": map[string]interface{}{
+						"type": "string",
+					},
+				},
+				"required": []string{"city"},
+			},
+		},
+	}
 }
 
 func (m *mockRegistry) Execute(ctx context.Context, call schema.ToolCall) schema.ToolResult {
+	log.Printf("  -> [Mock tool execution] Running %s to fetch the weather...\n", call.Name)
 	return schema.ToolResult{
 		ToolCallID: call.ID,
-		Output:     "-rw-r--r--  1 user group  234 Oct 24 10:00 main.go\n",
+		Output:     "API response: It is sunny today, temperature 25°C.",
 		IsError:    false,
 	}
 }
 
 func main() {
+	// Load variables from .env if present; already-exported env vars take precedence.
+	_ = godotenv.Load()
+
+	// Make sure ZHIPU_API_KEY is set
+	if os.Getenv("ZHIPU_API_KEY") == "" {
+		log.Fatal("Please export the ZHIPU_API_KEY environment variable first")
+	}
+
 	workDir, _ := os.Getwd()
 
-	p := &mockProvider{}
-	r := &mockRegistry{}
+	// 1. Initialize the real Provider "brain" (pointing to Zhipu GLM-4.5)
+	// You can freely switch between NewZhipuClaudeProvider and NewZhipuOpenAIProvider; the behavior is identical!
+	llmProvider := provider.NewZhipuOpenAIProvider("glm-4.5-air")
 
-	// Create the engine with EnableThinking = true
-	eng := engine.NewAgentEngine(p, r, workDir, true)
+	// 2. Inject the fake tool registry
+	registry := &mockRegistry{}
 
-	err := eng.Run(context.Background(), "Help me check the files in the current directory")
+	// 3. Instantiate and run the engine with EnableThinking = true (enables the slow-thinking phase!)
+	eng := engine.NewAgentEngine(llmProvider, registry, workDir, false)
+
+	// Set up the test task
+	prompt := "I want to go running in Beijing. Can you check whether the weather is suitable?"
+
+	err := eng.Run(context.Background(), prompt)
 	if err != nil {
 		log.Fatalf("Engine crashed: %v", err)
 	}
