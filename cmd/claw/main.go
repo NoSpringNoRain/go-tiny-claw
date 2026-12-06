@@ -1,32 +1,69 @@
-// cmd/claw/main.go
 package main
 
 import (
-	"fmt"
+	"context"
 	"log"
+	"os"
+
+	"github.com/NoSpringNoRain/go-tiny-claw/internal/engine"
+	//"github.com/NoSpringNoRain/go-tiny-claw/internal/provider"
+	"github.com/NoSpringNoRain/go-tiny-claw/internal/schema"
+	//"github.com/NoSpringNoRain/go-tiny-claw/internal/tools"
 )
 
+// ==========================================
+// 1. Mock LLM Provider
+// ==========================================
+type mockProvider struct {
+	turn int
+}
+
+func (m *mockProvider) Generate(ctx context.Context, msgs []schema.Message, _ []schema.ToolDefinition) (*schema.Message, error) {
+	m.turn++
+	if m.turn == 1 {
+		return &schema.Message{
+			Role:    schema.RoleAssistant,
+			Content: "Let me check on files in current directory...",
+			ToolCalls: []schema.ToolCall{
+				{ID: "call_123", Name: "bash", Arguments: []byte(`{"command": "ls -la"}`)},
+			},
+		}, nil
+	}
+
+	return &schema.Message{
+		Role:    schema.RoleAssistant,
+		Content: "I got the file list. Task completed!",
+	}, nil
+}
+
+// ==========================================
+// 2. Mock Tool Registry
+// ==========================================
+type mockRegistry struct{}
+
+func (m *mockRegistry) GetAvailableTools() []schema.ToolDefinition { return nil }
+
+func (m *mockRegistry) Execute(ctx context.Context, call schema.ToolCall) schema.ToolResult {
+	return schema.ToolResult{
+		ToolCallID: call.ID,
+		Output:     "-rw-r--r--  1 user group  234 Oct 24 10:00 main.go\n",
+		IsError:    false,
+	}
+}
+
+// ==========================================
+// 3. Test Engine
+// ==========================================
 func main() {
-	fmt.Println("go-tiny-claw engine lanching")
+	workDir, _ := os.Getwd()
 
-	// TODO: 1. 初始化模型 Provider (大脑)
-	// provider := provider.NewClaudeProvider(...)
+	p := &mockProvider{}
+	r := &mockRegistry{}
 
-	// TODO: 2. 初始化 Tool Registry (手脚)
-	// registry := tools.NewRegistry()
-	// registry.Register(tools.NewBashTool())
+	eng := engine.NewAgentEngine(p, r, workDir)
 
-	// TODO: 3. 初始化上下文管理器 (内存管理器)
-	// ctxManager := context.NewManager(...)
-
-	// TODO: 4. 组装并启动核心 Engine (操作系统心脏)
-	// engine := engine.NewAgentEngine(provider, registry, ctxManager)
-
-	// fmt.Println("开始执行任务...")
-	// err := engine.Run("帮我检查一下当前目录下的文件并输出一个 README.md 大纲")
-	// if err != nil {
-	//  log.Fatalf("引擎运行崩溃: %v", err)
-	// }
-
-	log.Println("Architecture set up done! Waiting for module injection...")
+	err := eng.Run(context.Background(), "Check files in current directory")
+	if err != nil {
+		log.Fatalf("Engine error: %v", err)
+	}
 }
