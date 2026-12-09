@@ -12,29 +12,30 @@ import (
 )
 
 func main() {
-	// Make sure ZHIPU_API_KEY is set
 	if os.Getenv("ZHIPU_API_KEY") == "" {
 		log.Fatal("Please export the ZHIPU_API_KEY environment variable first")
 	}
 
-	// 1. Get the workspace's physical boundary
 	workDir, _ := os.Getwd()
 
-	// 2. Initialize the real "brain" (pointing to Zhipu GLM-4.5, using the OpenAI adapter from the previous lesson)
 	llmProvider := provider.NewZhipuOpenAIProvider("glm-4.5-air")
-
-	// 3. Initialize the real Tool Registry
 	registry := tools.NewRegistry()
 
-	// 4. Register the real ReadFile tool in the registry
-	readFileTool := tools.NewReadFileTool(workDir)
-	registry.Register(readFileTool)
+	// Register the minimal tool set
+	registry.Register(tools.NewReadFileTool(workDir))
+	registry.Register(tools.NewWriteFileTool(workDir))
+	registry.Register(tools.NewBashTool(workDir))
 
-	// 5. Instantiate the core engine; the task is simple, so disable the thinking phase (EnableThinking = false) for speed
+	// Instantiate the core engine with the slow-thinking phase off: YOLO fast mode
 	eng := engine.NewAgentEngine(llmProvider, registry, workDir, false)
 
-	// 6. Issue a task that can only be completed with a real tool
-	prompt := "Please use a tool to read the contents of hello.txt in the current workspace directory, and summarize what it says in one sentence."
+	// Issue a task that needs a sequence of real actions
+	prompt := `
+    Please do the following:
+    1. Use bash to check the Go version on my computer.
+    2. Write a simple helloworld.go file that prints "Hello, go-tiny-claw!".
+    3. Use bash to build and run this Go file and confirm it works.
+    `
 
 	err := eng.Run(context.Background(), prompt)
 	if err != nil {
