@@ -1,4 +1,3 @@
-// internal/tools/registry.go
 package tools
 
 import (
@@ -22,8 +21,6 @@ type BaseTool interface {
 	// Note: the arguments are json.RawMessage; each concrete tool handles its own deserialization
 	Execute(ctx context.Context, args json.RawMessage) (string, error)
 }
-
-// internal/tools/registry.go (continued)
 
 // Registry defines the interface for registering and dispatching tools
 type Registry interface {

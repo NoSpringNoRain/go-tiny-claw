@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sync"
 
 	"github.com/NoSpringNoRain/go-tiny-claw/internal/provider"
 	"github.com/NoSpringNoRain/go-tiny-claw/internal/schema"
@@ -89,34 +90,65 @@ func (e *AgentEngine) Run(ctx context.Context, userPrompt string) error {
 		}
 
 		// ====================================================================
-		// Exit and execution logic (same as the previous lesson)
+		// Exit and execution logic
 		// ====================================================================
 		if len(actionResp.ToolCalls) == 0 {
 			log.Println("[Engine] Model requested no tool calls; task complete.")
 			break
 		}
 
-		log.Printf("[Engine] Model requested %d tool call(s)...\n", len(actionResp.ToolCalls))
+		log.Printf("[Engine] Model requested %d concurrent tool call(s)...\n", len(actionResp.ToolCalls))
 
-		for _, toolCall := range actionResp.ToolCalls {
-			log.Printf("  -> 🛠️ Executing tool: %s, arguments: %s\n", toolCall.Name, string(toolCall.Arguments))
+		// [Core change]: evolve from sequential to parallel tool execution
 
-			result := e.registry.Execute(ctx, toolCall)
+		// 1. Pre-allocate a fixed-length slice to safely hold each concurrent tool's result (Observation).
+		// Its length matches the number of ToolCalls exactly.
+		observationMsgs := make([]schema.Message, len(actionResp.ToolCalls))
 
-			if result.IsError {
-				log.Printf("  -> ❌ Tool execution error: %s\n", result.Output)
-			} else {
-				log.Printf("  -> ✅ Tool executed successfully (returned %d bytes)\n", len(result.Output))
-			}
+		// 2. Declare a WaitGroup to block until all goroutines finish
+		var wg sync.WaitGroup
 
-			// Append the tool's observation to the context for the next turn
-			observationMsg := schema.Message{
-				Role:       schema.RoleUser,
-				Content:    result.Output,
-				ToolCallID: toolCall.ID,
-			}
-			contextHistory = append(contextHistory, observationMsg)
+		// 3. Iterate over every tool the model requested and fork a goroutine for each one
+		for i, toolCall := range actionResp.ToolCalls {
+			wg.Add(1) // increment the counter
+
+			// Start the goroutine. Pass the index i and toolCall as arguments to the anonymous
+			// function to avoid the closure variable-capture trap!
+			go func(idx int, call schema.ToolCall) {
+				defer wg.Done() // decrement the counter when the goroutine finishes
+
+				log.Printf("  -> [Go-%d] 🛠️ Starting parallel execution: %s\n", idx, call.Name)
+
+				// Run the tool through the underlying Registry (physical operation)
+				result := e.registry.Execute(ctx, call)
+
+				if result.IsError {
+					log.Printf("  -> [Go-%d] ❌ Tool execution error: %s\n", idx, result.Output)
+				} else {
+					log.Printf("  -> [Go-%d] ✅ Tool executed successfully (returned %d bytes)\n", idx, len(result.Output))
+				}
+
+				// Wrap the result as a user message (RoleUser)
+				obsMsg := schema.Message{
+					Role:       schema.RoleUser,
+					Content:    result.Output,
+					ToolCallID: call.ID,
+				}
+
+				// [Thread safety]: each goroutine writes to a different index of the
+				// pre-allocated slice, so no lock (Mutex) is needed. Very fast!
+				observationMsgs[idx] = obsMsg
+			}(i, toolCall) // pass arguments into the closure
 		}
+
+		// 4. Join: block the main loop until every concurrent goroutine has finished
+		wg.Wait()
+		log.Println("[Engine] All concurrent tools finished; aggregating observations...")
+
+		// 5. Aggregate: append the parallel results to the context timeline in their original order
+		contextHistory = append(contextHistory, observationMsgs...)
+
+		// Loop back to the top; the model continues its next round of thinking with this new batch of Observations...
 	}
 
 	return nil

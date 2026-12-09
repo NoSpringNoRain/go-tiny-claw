@@ -1,4 +1,3 @@
-// internal/tools/edit_file.go
 package tools
 
 import (

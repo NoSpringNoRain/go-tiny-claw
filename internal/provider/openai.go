@@ -1,4 +1,3 @@
-// internal/provider/openai.go
 package provider
 
 import (

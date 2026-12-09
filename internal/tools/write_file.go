@@ -1,4 +1,3 @@
-// internal/tools/write_file.go
 package tools
 
 import (

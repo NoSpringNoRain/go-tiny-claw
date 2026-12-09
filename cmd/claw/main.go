@@ -1,4 +1,3 @@
-// cmd/claw/main.go
 package main
 
 import (
@@ -15,42 +14,35 @@ import (
 
 func main() {
 	if os.Getenv("ZHIPU_API_KEY") == "" {
-		log.Fatal("Please export the ZHIPU_API_KEY environment variable first")
+		log.Fatal("Please set ZHIPU_API_KEY (export it or put it in .env)")
 	}
 
 	// Recreate the scratch workspace from testdata/ so every run starts clean
 	// and the agent can only touch throwaway copies, never the real source code.
-	workDir, err := prepareWorkspace("testdata", "workspace")
+	workDir, err := prepareWorkspace("testdata", "_workspace")
 	if err != nil {
 		log.Fatalf("Failed to prepare workspace: %v", err)
 	}
 
 	llmProvider := provider.NewZhipuOpenAIProvider("glm-4.5-air")
-	registry := tools.NewRegistry()
 
-	// Register the full tool set
+	// Register the minimal tool set
+	registry := tools.NewRegistry()
 	registry.Register(tools.NewReadFileTool(workDir))
 	registry.Register(tools.NewWriteFileTool(workDir))
 	registry.Register(tools.NewBashTool(workDir))
-
-	// [Newly registered]
 	registry.Register(tools.NewEditFileTool(workDir))
 
-	// Instantiate the engine with EnableThinking = true
-	eng := engine.NewAgentEngine(llmProvider, registry, workDir, false)
+	// Create the engine with EnableThinking = true (slow thinking makes the model plan up front)
+	eng := engine.NewAgentEngine(llmProvider, registry, workDir, true)
 
-	// Issue an instruction that requires a local edit
+	// A task that needs information from several sources
 	prompt := `
-    There is a server.go file in my current directory.
-    Please replace the entire if statement below "TODO: add authentication logic" with:
-    if user == nil {
-        fmt.Println("Forbidden!")
-        return
-    }
+    There are three files in the current directory: a.txt, b.txt and c.txt.
+    To save time, read all three at once, combine their contents, and tell me what kind of information each one records.
     `
 
-	err = eng.Run(context.Background(), prompt)
-	if err != nil {
+	if err := eng.Run(context.Background(), prompt); err != nil {
 		log.Fatalf("Engine crashed: %v", err)
 	}
 }

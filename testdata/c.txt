@@ -1,0 +1,1 @@
+This is file C. It says today's date is Friday.
