@@ -1,3 +1,6 @@
 # Local secrets (API keys)
 .env
 .vscode
+
+# Scratch workspace the agent runs in (recreated from testdata/ on every run)
+workspace/
