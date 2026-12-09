@@ -5,8 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 
+	"github.com/NoSpringNoRain/go-tiny-claw/internal/config"
 	"github.com/NoSpringNoRain/go-tiny-claw/internal/schema"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -20,7 +20,7 @@ type OpenAIProvider struct {
 
 // NewZhipuOpenAIProvider constructor: based on the OpenAI v3 SDK, pointing to the Zhipu backend
 func NewZhipuOpenAIProvider(model string) *OpenAIProvider {
-	apiKey := os.Getenv("ZHIPU_API_KEY")
+	apiKey := config.ZhipuAPIKey()
 	if apiKey == "" {
 		panic("Please set the ZHIPU_API_KEY environment variable")
 	}

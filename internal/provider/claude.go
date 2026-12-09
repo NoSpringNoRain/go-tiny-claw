@@ -5,8 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 
+	"github.com/NoSpringNoRain/go-tiny-claw/internal/config"
 	"github.com/NoSpringNoRain/go-tiny-claw/internal/schema"
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -18,7 +18,7 @@ type ClaudeProvider struct {
 }
 
 func NewZhipuClaudeProvider(model string) *ClaudeProvider {
-	apiKey := os.Getenv("ZHIPU_API_KEY")
+	apiKey := config.ZhipuAPIKey()
 	if apiKey == "" {
 		panic("Please set the ZHIPU_API_KEY environment variable")
 	}
