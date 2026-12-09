@@ -5,6 +5,7 @@ go 1.27
 require (
 	github.com/anthropics/anthropic-sdk-go v1.84.0
 	github.com/joho/godotenv v1.5.1
+	github.com/larksuite/oapi-sdk-go/v3 v3.14.0
 	github.com/openai/openai-go/v3 v3.111.0
 )
 

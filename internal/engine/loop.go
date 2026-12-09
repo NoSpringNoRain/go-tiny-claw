@@ -27,128 +27,95 @@ func NewAgentEngine(p provider.LLMProvider, r tools.Registry, workDir string, en
 	}
 }
 
-func (e *AgentEngine) Run(ctx context.Context, userPrompt string) error {
+// Run takes a Reporter that receives progress events
+func (e *AgentEngine) Run(ctx context.Context, userPrompt string, reporter Reporter) error {
 	log.Printf("[Engine] Engine started, workspace locked to: %s\n", e.WorkDir)
-	log.Printf("[Engine] Slow-thinking mode (Thinking Phase): %v\n", e.EnableThinking)
 
 	contextHistory := []schema.Message{
-		{
-			Role:    schema.RoleSystem,
-			Content: "You are go-tiny-claw, an expert coding assistant. You have full access to tools in the workspace.",
-		},
-		{
-			Role:    schema.RoleUser,
-			Content: userPrompt,
-		},
+		{Role: schema.RoleSystem, Content: "You are go-tiny-claw, an expert coding assistant."},
+		{Role: schema.RoleUser, Content: userPrompt},
 	}
 
 	turnCount := 0
 
 	for {
 		turnCount++
-		log.Printf("\n========== [Turn %d] Start ==========\n", turnCount)
-
-		// Get all currently registered tool definitions
 		availableTools := e.registry.GetAvailableTools()
 
-		// ====================================================================
-		// Phase 1: Slow thinking (Thinking) - withhold tools, force planning
-		// ====================================================================
+		// ================= Phase 1: Thinking =================
 		if e.EnableThinking {
-			log.Println("[Engine][Phase 1] Withholding tool access, forcing slow thinking and planning...")
-
-			// Core mechanism: availableTools is passed as nil!
-			// The model sees no JSON Schema, so it can only output its reasoning as plain text.
-			thinkResp, err := e.provider.Generate(ctx, contextHistory, nil)
-			if err != nil {
-				return fmt.Errorf("Thinking phase generation failed: %w", err)
+			if reporter != nil {
+				// [Reporter]: slow thinking starts
+				reporter.OnThinking(ctx)
 			}
 
-			// If the model produced reasoning, append it to the context as an Assistant message
+			thinkResp, err := e.provider.Generate(ctx, contextHistory, nil)
+			if err != nil {
+				return fmt.Errorf("thinking generation failed: %w", err)
+			}
 			if thinkResp.Content != "" {
-				fmt.Printf("🧠 [Internal Thinking Trace]: %s\n", thinkResp.Content)
 				contextHistory = append(contextHistory, *thinkResp)
 			}
 		}
 
-		// ====================================================================
-		// Phase 2: Action - restore tools, execute according to the plan
-		// ====================================================================
-		log.Println("[Engine][Phase 2] Tools restored, waiting for the model to act...")
-
-		// contextHistory now includes the model's own Thinking Trace from the previous phase.
-		// The model follows its own reasoning and uses the restored availableTools to make precise tool calls.
+		// ================= Phase 2: Action =================
 		actionResp, err := e.provider.Generate(ctx, contextHistory, availableTools)
 		if err != nil {
-			return fmt.Errorf("Action phase generation failed: %w", err)
+			return fmt.Errorf("action generation failed: %w", err)
 		}
 
 		contextHistory = append(contextHistory, *actionResp)
 
-		if actionResp.Content != "" {
-			fmt.Printf("🤖 [Public Reply]: %s\n", actionResp.Content)
+		if actionResp.Content != "" && reporter != nil {
+			// [Reporter]: emit an interim summary or the final reply
+			reporter.OnMessage(ctx, actionResp.Content)
 		}
 
-		// ====================================================================
-		// Exit and execution logic
-		// ====================================================================
+		// ================= Exit check and concurrency control =================
 		if len(actionResp.ToolCalls) == 0 {
-			log.Println("[Engine] Model requested no tool calls; task complete.")
 			break
 		}
 
-		log.Printf("[Engine] Model requested %d concurrent tool call(s)...\n", len(actionResp.ToolCalls))
-
-		// [Core change]: evolve from sequential to parallel tool execution
-
-		// 1. Pre-allocate a fixed-length slice to safely hold each concurrent tool's result (Observation).
-		// Its length matches the number of ToolCalls exactly.
 		observationMsgs := make([]schema.Message, len(actionResp.ToolCalls))
-
-		// 2. Declare a WaitGroup to block until all goroutines finish
 		var wg sync.WaitGroup
 
-		// 3. Iterate over every tool the model requested and fork a goroutine for each one
 		for i, toolCall := range actionResp.ToolCalls {
-			wg.Add(1) // increment the counter
+			wg.Add(1)
 
-			// Start the goroutine. Pass the index i and toolCall as arguments to the anonymous
-			// function to avoid the closure variable-capture trap!
 			go func(idx int, call schema.ToolCall) {
-				defer wg.Done() // decrement the counter when the goroutine finishes
+				defer wg.Done()
 
-				log.Printf("  -> [Go-%d] 🛠️ Starting parallel execution: %s\n", idx, call.Name)
-
-				// Run the tool through the underlying Registry (physical operation)
-				result := e.registry.Execute(ctx, call)
-
-				if result.IsError {
-					log.Printf("  -> [Go-%d] ❌ Tool execution error: %s\n", idx, result.Output)
-				} else {
-					log.Printf("  -> [Go-%d] ✅ Tool executed successfully (returned %d bytes)\n", idx, len(result.Output))
+				if reporter != nil {
+					// [Reporter]: announce the tool about to run
+					reporter.OnToolCall(ctx, call.Name, string(call.Arguments))
 				}
 
-				// Wrap the result as a user message (RoleUser)
-				obsMsg := schema.Message{
+				result := e.registry.Execute(ctx, call)
+
+				if reporter != nil {
+					// Large outputs (e.g. big file reads) would make chat messages too long, so we report a shortened version
+					// Note: observationMsgs sent to the LLM still contain the full output; only the human-facing Reporter sees the truncated version
+					displayOutput := result.Output
+					if len(displayOutput) > 200 {
+						displayOutput = displayOutput[:200] + "... (truncated)"
+					}
+					// [Reporter]: report the tool's result
+					reporter.OnToolResult(ctx, call.Name, displayOutput, result.IsError)
+				}
+
+				observationMsgs[idx] = schema.Message{
 					Role:       schema.RoleUser,
 					Content:    result.Output,
 					ToolCallID: call.ID,
 				}
-
-				// [Thread safety]: each goroutine writes to a different index of the
-				// pre-allocated slice, so no lock (Mutex) is needed. Very fast!
-				observationMsgs[idx] = obsMsg
-			}(i, toolCall) // pass arguments into the closure
+			}(i, toolCall)
 		}
 
-		// 4. Join: block the main loop until every concurrent goroutine has finished
 		wg.Wait()
-		log.Println("[Engine] All concurrent tools finished; aggregating observations...")
 
-		// 5. Aggregate: append the parallel results to the context timeline in their original order
-		contextHistory = append(contextHistory, observationMsgs...)
-
-		// Loop back to the top; the model continues its next round of thinking with this new batch of Observations...
+		for _, obs := range observationMsgs {
+			contextHistory = append(contextHistory, obs)
+		}
 	}
 
 	return nil

@@ -1,13 +1,15 @@
+// cmd/claw/main.go
 package main
 
 import (
-	"context"
-	"fmt"
 	"log"
+	"net/http"
 	"os"
-	"path/filepath"
+
+	"github.com/larksuite/oapi-sdk-go/v3/core/httpserverext"
 
 	"github.com/NoSpringNoRain/go-tiny-claw/internal/engine"
+	"github.com/NoSpringNoRain/go-tiny-claw/internal/feishu"
 	"github.com/NoSpringNoRain/go-tiny-claw/internal/provider"
 	"github.com/NoSpringNoRain/go-tiny-claw/internal/tools"
 )
@@ -17,62 +19,32 @@ func main() {
 		log.Fatal("Please set ZHIPU_API_KEY (export it or put it in .env)")
 	}
 
-	// Recreate the scratch workspace from testdata/ so every run starts clean
-	// and the agent can only touch throwaway copies, never the real source code.
-	workDir, err := prepareWorkspace("testdata", "_workspace")
-	if err != nil {
-		log.Fatalf("Failed to prepare workspace: %v", err)
-	}
-
+	// 1. Initialize the LLM provider
 	llmProvider := provider.NewZhipuOpenAIProvider("glm-4.5-air")
 
-	// Register the minimal tool set
+	// 2. Register tools and create the engine (all chats share one working directory)
+	workDir, err := os.Getwd()
+	if err != nil {
+		log.Fatalf("Failed to get working directory: %v", err)
+	}
 	registry := tools.NewRegistry()
 	registry.Register(tools.NewReadFileTool(workDir))
 	registry.Register(tools.NewWriteFileTool(workDir))
 	registry.Register(tools.NewBashTool(workDir))
 	registry.Register(tools.NewEditFileTool(workDir))
+	eng := engine.NewAgentEngine(llmProvider, registry, workDir, true) // enable slow thinking
 
-	// Create the engine with EnableThinking = true (slow thinking makes the model plan up front)
-	eng := engine.NewAgentEngine(llmProvider, registry, workDir, true)
+	// 3. Initialize the Feishu bot event dispatcher
+	bot := feishu.NewFeishuBot(eng)
+	handler := httpserverext.NewEventHandlerFunc(bot.GetEventDispatcher())
 
-	// A task that needs information from several sources
-	prompt := `
-    There are three files in the current directory: a.txt, b.txt and c.txt.
-    To save time, read all three at once, combine their contents, and tell me what kind of information each one records.
-    `
+	// 4. Register the route and start the HTTP server
+	http.HandleFunc("/webhook/event", handler)
 
-	if err := eng.Run(context.Background(), prompt); err != nil {
-		log.Fatalf("Engine crashed: %v", err)
+	port := ":48080"
+	log.Printf("🚀 go-tiny-claw Feishu server started, listening on %s\n", port)
+
+	if err := http.ListenAndServe(port, nil); err != nil {
+		log.Fatalf("Server failed to start: %v", err)
 	}
-}
-
-// prepareWorkspace deletes dstDir, recreates it, and copies every file from
-// srcDir into it. It returns the absolute path of dstDir.
-func prepareWorkspace(srcDir, dstDir string) (string, error) {
-	if err := os.RemoveAll(dstDir); err != nil {
-		return "", fmt.Errorf("failed to clear %s: %w", dstDir, err)
-	}
-	err := filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(srcDir, path)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(dstDir, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0755)
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(target, data, 0644)
-	})
-	if err != nil {
-		return "", fmt.Errorf("failed to copy %s to %s: %w", srcDir, dstDir, err)
-	}
-	return filepath.Abs(dstDir)
 }
