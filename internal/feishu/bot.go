@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/NoSpringNoRain/go-tiny-claw/internal/engine"
+	"github.com/NoSpringNoRain/go-tiny-claw/internal/schema"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
@@ -22,9 +23,10 @@ type FeishuBot struct {
 	appID     string
 	appSecret string
 	engine    *engine.AgentEngine // reference to the core engine
+	workDir   string              // workspace each chat's session works in
 }
 
-func NewFeishuBot(eng *engine.AgentEngine) *FeishuBot {
+func NewFeishuBot(eng *engine.AgentEngine, workDir string) *FeishuBot {
 	appID := os.Getenv("FEISHU_APP_ID")
 	appSecret := os.Getenv("FEISHU_APP_SECRET")
 
@@ -40,6 +42,7 @@ func NewFeishuBot(eng *engine.AgentEngine) *FeishuBot {
 		appID:     appID,
 		appSecret: appSecret,
 		engine:    eng,
+		workDir:   workDir,
 	}
 }
 
@@ -82,8 +85,12 @@ func (b *FeishuBot) handleAgentRun(chatId string, prompt string) {
 		chatId: chatId,
 	}
 
+	// Each chat keeps its own session (history), keyed by chat ID
+	session := engine.GlobalSessionMgr.GetOrCreate(chatId, b.workDir)
+	session.Append(schema.Message{Role: schema.RoleUser, Content: prompt})
+
 	// Start the engine!
-	err := b.engine.Run(context.Background(), prompt, reporter)
+	err := b.engine.Run(context.Background(), session, reporter)
 	if err != nil {
 		reporter.sendMsg(fmt.Sprintf("❌ Agent run crashed: %v", err))
 	}
