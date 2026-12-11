@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/NoSpringNoRain/go-tiny-claw/internal/schema"
@@ -61,6 +63,10 @@ func (t *BashTool) Execute(ctx context.Context, args json.RawMessage) (string, e
 	// Make sure commands run in the user-specified WorkDir by default, not the engine's launch path.
 	cmd.Dir = t.workDir
 
+	// [Guardrail 2b]: Don't hand the server's secrets (API keys, app secrets)
+	// to the command or anything it starts. Only pass through what tools need.
+	cmd.Env = bashEnv(os.Environ())
+
 	// Run and capture CombinedOutput (stdout and stderr merged)
 	out, err := cmd.CombinedOutput()
 	outputStr := string(out)
@@ -89,4 +95,25 @@ func (t *BashTool) Execute(ctx context.Context, args json.RawMessage) (string, e
 	}
 
 	return outputStr, nil
+}
+
+// bashEnvAllowlist lists the environment variables passed to bash. Everything
+// else, including ZHIPU_API_KEY, FEISHU_APP_SECRET and BASH_ENV (a file bash
+// would source on startup), is dropped.
+var bashEnvAllowlist = map[string]bool{
+	"PATH": true, "HOME": true, "USER": true, "LANG": true, "LC_ALL": true,
+	"TMPDIR": true, "TERM": true,
+	"GOPATH": true, "GOROOT": true, "GOCACHE": true, "GOMODCACHE": true,
+	"GOPROXY": true, "GOFLAGS": true,
+}
+
+func bashEnv(environ []string) []string {
+	var env []string
+	for _, kv := range environ {
+		key, _, _ := strings.Cut(kv, "=")
+		if bashEnvAllowlist[key] {
+			env = append(env, kv)
+		}
+	}
+	return env
 }

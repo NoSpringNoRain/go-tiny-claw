@@ -1,3 +1,4 @@
+// internal/engine/loop.go
 package engine
 
 import (
@@ -6,6 +7,7 @@ import (
 	"log"
 	"sync"
 
+	ctxpkg "github.com/NoSpringNoRain/go-tiny-claw/internal/context" // the new context package
 	"github.com/NoSpringNoRain/go-tiny-claw/internal/provider"
 	"github.com/NoSpringNoRain/go-tiny-claw/internal/schema"
 	"github.com/NoSpringNoRain/go-tiny-claw/internal/tools"
@@ -16,6 +18,7 @@ type AgentEngine struct {
 	registry       tools.Registry
 	WorkDir        string
 	EnableThinking bool
+	composer       *ctxpkg.PromptComposer // the engine owns a prompt composer
 }
 
 func NewAgentEngine(p provider.LLMProvider, r tools.Registry, workDir string, enableThinking bool) *AgentEngine {
@@ -24,15 +27,18 @@ func NewAgentEngine(p provider.LLMProvider, r tools.Registry, workDir string, en
 		registry:       r,
 		WorkDir:        workDir,
 		EnableThinking: enableThinking,
+		composer:       ctxpkg.NewPromptComposer(workDir), // create the composer
 	}
 }
 
-// Run takes a Reporter that receives progress events
 func (e *AgentEngine) Run(ctx context.Context, userPrompt string, reporter Reporter) error {
 	log.Printf("[Engine] Engine started, workspace locked to: %s\n", e.WorkDir)
 
+	// Build the system prompt dynamically instead of using a hard-coded prompt
+	systemMsg := e.composer.Build()
+
 	contextHistory := []schema.Message{
-		{Role: schema.RoleSystem, Content: "You are go-tiny-claw, an expert coding assistant."},
+		systemMsg, // core rules, AGENTS.md and skills
 		{Role: schema.RoleUser, Content: userPrompt},
 	}
 

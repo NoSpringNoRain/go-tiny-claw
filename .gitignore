@@ -4,4 +4,4 @@
 
 # Scratch workspace the agent runs in (recreated from testdata/ on every run).
 # The leading underscore makes the Go toolchain ignore it, like testdata/.
-_workspace/
+workspace/
